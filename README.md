@@ -34,7 +34,7 @@ Tugas Scraping/
 
 1. **Buka PowerShell dan masuk ke folder project:**
    ```powershell
-   cd "c:\Apip Magang\Tugas Scraping"
+   cd "c:\Tugas Scraping"
    ```
 
 2. **Buat dan aktifkan virtual environment (jika belum ada):**
@@ -65,30 +65,3 @@ Tugas Scraping/
 - **Pagination OLX:** Halaman utama pencarian OLX memuat 20 iklan secara *server-side rendering* (SSR). Tombol *"muat lainnya"* di OLX memanggil endpoint `/api/` yang dibatasi pada akses otomatis (HTTP 403 dan tercantum pada `Disallow: /api/` di `robots.txt`), sehingga scraper akan memberi informasi secara transparan bila pagination tambahan tidak diizinkan server.
 - **Penyimpanan kumulatif:** Karena `url` bersifat `UNIQUE` di SQLite, Anda dapat menjalankan pencarian dengan beberapa kata kunci/kota berbeda dan seluruh data unik akan terakumulasi tanpa duplikat.
 - **Facebook Marketplace (Fase 3):** Tidak diaktifkan karena Facebook Marketplace mewajibkan login dan membatasi akses scraping otomatis sesuai ketentuan platform.
-
-## Panduan Demonstrasi Aplikasi (5–10 Menit)
-
-Gunakan alur berikut saat melakukan presentasi atau demo:
-
-1. **Pembukaan & Tujuan (1 menit)**
-   - Jelaskan masalah: mengumpulkan data iklan kendaraan (harga, tahun, lokasi, link, foto) secara manual memakan waktu.
-   - Tunjukkan struktur project yang terpisah rapi (`app.py`, `scraper.py`, `processor.py`, `database.py`).
-
-2. **Tampilan Dashboard & Fitur Form (1–2 menit)**
-   - Jalankan `streamlit run app.py`.
-   - Tunjukkan desain satu halaman yang minimalis (aksen hijau, tanpa sidebar/menu berlebihan).
-   - Tunjukkan komponen: Header, Form Pencarian (Sumber `OLX`, Kata Kunci, Lokasi, Jumlah Maksimal Data), Ringkasan Data, Tabel Hasil, dan Tombol Export.
-
-3. **Demo Live Scraping & Error Handling (2–3 menit)**
-   - Masukkan kata kunci misalnya `Honda Vario` dan lokasi `Surabaya`, lalu klik **Mulai Scraping**.
-   - Jelaskan bahwa Playwright membuka halaman publik OLX dengan jeda 2–5 detik dan BeautifulSoup mengambil 8 field wajib (`source`, `title`, `price`, `year`, `location`, `posted_at`, `url`, `image_url`).
-   - Tunjukkan 3 metrik **Ringkasan Data**: Total iklan ditemukan, data baru tersimpan, dan duplikat/gagal.
-
-4. **Demo Pembersihan Data & Anti-Duplikasi SQLite (1–2 menit)**
-   - Tunjukkan kolom **Price** di tabel sudah menjadi angka bersih tanpa `Rp` dan titik, dan **Year** terekstrak otomatis.
-   - Tunjukkan thumbnail foto kendaraan tampil di kolom **Image_url**.
-   - Klik **Mulai Scraping** lagi dengan kata kunci yang sama untuk membuktikan data lama tetap aman di SQLite dan iklan yang sama otomatis terdeteksi sebagai duplikat (`Total Data Berhasil Disimpan = 0`, masuk hitungan duplikat).
-
-5. **Demo Export CSV & Excel + Penutup (1 menit)**
-   - Klik **Download CSV** dan **Download Excel** untuk mengunduh data bersih.
-   - Tutup dengan menjelaskan kepatuhan terhadap `robots.txt` OLX dan alasan fitur bonus Facebook Marketplace tidak dijalankan secara otomatis.
