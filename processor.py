@@ -120,3 +120,65 @@ def clean_and_deduplicate(raw_records: List[Dict]) -> Tuple[List[Dict], int]:
 
     skipped_count = total_input - len(cleaned_records)
     return cleaned_records, skipped_count
+
+
+def matches_filters(
+    item: Dict[str, Any],
+    min_price: Optional[int] = None,
+    max_price: Optional[int] = None,
+    min_year: Optional[int] = None,
+    max_year: Optional[int] = None,
+) -> bool:
+    """
+    Periksa apakah satu iklan memenuhi filter opsional rentang harga dan tahun.
+    Bekerja baik pada data mentah maupun data yang sudah dibersihkan.
+    """
+    if min_price is not None or max_price is not None:
+        price_val = clean_price(item.get("price"))
+        if price_val is None:
+            return False
+        if min_price is not None and price_val < min_price:
+            return False
+        if max_price is not None and price_val > max_price:
+            return False
+
+    if min_year is not None or max_year is not None:
+        year_val = extract_year(item.get("year"), item.get("title"))
+        if year_val is None:
+            return False
+        if min_year is not None and year_val < min_year:
+            return False
+        if max_year is not None and year_val > max_year:
+            return False
+
+    return True
+
+
+def filter_records(
+    records: List[Dict],
+    min_price: Optional[int] = None,
+    max_price: Optional[int] = None,
+    min_year: Optional[int] = None,
+    max_year: Optional[int] = None,
+) -> Tuple[List[Dict], int]:
+    """
+    Saring daftar iklan sesuai filter opsional harga & tahun.
+    Mengembalikan (filtered_records, filtered_out_count).
+    """
+    if not records:
+        return [], 0
+
+    if all(v is None for v in (min_price, max_price, min_year, max_year)):
+        return records, 0
+
+    matched = [
+        item for item in records
+        if matches_filters(
+            item,
+            min_price=min_price,
+            max_price=max_price,
+            min_year=min_year,
+            max_year=max_year,
+        )
+    ]
+    return matched, len(records) - len(matched)

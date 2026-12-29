@@ -1,0 +1,5 @@
+.venv/
+__pycache__/
+*.py[cod]
+data/fb_browser_profile/
+debug.log

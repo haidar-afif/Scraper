@@ -10,10 +10,46 @@ import time
 from typing import Callable, Dict, List, Optional
 from urllib.parse import urljoin
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 from bs4 import BeautifulSoup
 from playwright.sync_api import Browser, Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
+from processor import clean_text, matches_filters, normalize_url
+
 BASE_URL = "https://www.olx.co.id"
+OLX_AD_ID_PATTERN = re.compile(r"-iid-(\d+)(?:$|[/?#])")
+NATIONWIDE_ALIASES = {"", "indonesia", "semua", "semua indonesia", "seluruh indonesia"}
+
+JAKARTA_SUB_SLUGS = (
+    "jakarta-selatan",
+    "jakarta-timur",
+    "jakarta-barat",
+    "jakarta-pusat",
+    "jakarta-utara",
+)
+
+MAJOR_CITY_SLUGS = (
+    "jakarta-dki",
+    "surabaya-kota",
+    "bandung-kota",
+    "medan-kota",
+    "semarang-kota",
+    "yogyakarta-kota",
+    "bekasi-kota",
+    "tangerang-kota",
+    "denpasar-kota",
+    "makassar-kota",
+)
+
+PUBLIC_SORT_PARAMS = (
+    "?sorting=desc-creation",
+    "?sorting=asc-price",
+    "?sorting=desc-price",
+)
 
 # Pemetaan lokasi populer agar langsung membuka URL publik tanpa harus mengetik autocomplete
 CITY_SLUG_MAP = {
@@ -53,6 +89,45 @@ BLOCK_KEYWORDS = (
     "captcha",
     "security check",
 )
+
+LOCATION_ALIASES = {
+    "jogja": ("jogja", "yogyakarta"),
+    "yogyakarta": ("yogyakarta", "jogja"),
+}
+
+ADMIN_STOPWORDS = {"kota", "kab", "kabupaten", "dki", "di"}
+
+
+def matches_location(item_location: Optional[str], requested_location: str) -> bool:
+    """
+    Verifikasi apakah lokasi iklan sesuai dengan filter lokasi yang diminta user.
+    Jika filter lokasi kosong, semua iklan dianggap sesuai.
+    """
+    req_clean = (requested_location or "").strip().lower()
+    if not req_clean:
+        return True
+
+    if not item_location:
+        return False
+
+    item_lower = item_location.strip().lower()
+    if req_clean in LOCATION_ALIASES:
+        return any(alias in item_lower for alias in LOCATION_ALIASES[req_clean])
+
+    tokens = [
+        tok for tok in re.split(r"[\s,./-]+", req_clean)
+        if tok and tok not in ADMIN_STOPWORDS
+    ]
+    if not tokens:
+        return req_clean in item_lower
+
+    return all(tok in item_lower for tok in tokens)
+
+
+def _extract_olx_ad_id(url: str) -> str:
+    """Ekstrak ID iklan unik OLX jika tersedia, fallback ke URL yang dinormalisasi."""
+    match = OLX_AD_ID_PATTERN.search(url or "")
+    return match.group(1) if match else (url or "")
 
 
 def _slugify_keyword(keyword: str) -> str:
@@ -141,15 +216,119 @@ def _extract_item_from_card(card) -> Optional[Dict]:
         return None
 
 
-def _parse_listings(html: str) -> List[Dict]:
+def _parse_listings_with_stats(
+    html: str,
+    limit: Optional[int] = None,
+    location_filter: str = "",
+    min_price: Optional[int] = None,
+    max_price: Optional[int] = None,
+    min_year: Optional[int] = None,
+    max_year: Optional[int] = None,
+    seen_keys: Optional[set] = None,
+) -> tuple[List[Dict], int]:
+    """
+    Parse kartu iklan dari HTML OLX dengan validasi, filter lokasi, filter harga/tahun,
+    dan deduplikasi berdasarkan URL/ID iklan. Langsung berhenti saat mencapai limit.
+    """
+    if limit is not None and limit <= 0:
+        return [], 0
+
     soup = BeautifulSoup(html, "html.parser")
     cards = soup.select('li[data-aut-id^="itemBox"]')
     results: List[Dict] = []
+    local_seen = seen_keys if seen_keys is not None else set()
+    filtered_out = 0
+
     for card in cards:
         item = _extract_item_from_card(card)
-        if item:
-            results.append(item)
+        if not item:
+            filtered_out += 1
+            continue
+
+        norm_url = normalize_url(item.get("url"))
+        clean_title = clean_text(item.get("title"))
+        if not norm_url or not clean_title:
+            filtered_out += 1
+            continue
+
+        dedup_key = _extract_olx_ad_id(norm_url)
+        if norm_url in local_seen or dedup_key in local_seen:
+            continue
+
+        if location_filter and not matches_location(item.get("location"), location_filter):
+            filtered_out += 1
+            continue
+
+        if not matches_filters(
+            item,
+            min_price=min_price,
+            max_price=max_price,
+            min_year=min_year,
+            max_year=max_year,
+        ):
+            filtered_out += 1
+            continue
+
+        item["url"] = norm_url
+        item["title"] = clean_title
+        local_seen.add(norm_url)
+        local_seen.add(dedup_key)
+        results.append(item)
+
+        if limit is not None and len(results) >= limit:
+            break
+
+    capped = results[:limit] if limit is not None else results
+    return capped, filtered_out
+
+
+def _parse_listings(
+    html: str,
+    limit: Optional[int] = None,
+    location_filter: str = "",
+    min_price: Optional[int] = None,
+    max_price: Optional[int] = None,
+    min_year: Optional[int] = None,
+    max_year: Optional[int] = None,
+) -> List[Dict]:
+    """Parse daftar kartu iklan valid & unik dari HTML OLX sampai batas limit."""
+    results, _ = _parse_listings_with_stats(
+        html,
+        limit=limit,
+        location_filter=location_filter,
+        min_price=min_price,
+        max_price=max_price,
+        min_year=min_year,
+        max_year=max_year,
+    )
     return results
+
+
+def _build_extra_public_urls(
+    base_search_url: str,
+    keyword_clean: str,
+    loc_key: str,
+    active_loc_filter: str,
+) -> List[str]:
+    """
+    Bangun daftar URL publik tambahan (pengurutan & sub-wilayah yang diizinkan robots.txt)
+    untuk mengumpulkan 50-100 data unik saat tombol 'muat lainnya' (/api/) dibatasi server.
+    """
+    clean_base = base_search_url.split("?")[0].rstrip("/")
+    extra_urls: List[str] = [f"{clean_base}{q}" for q in PUBLIC_SORT_PARAMS]
+
+    if loc_key in ("jakarta", "jakarta dki"):
+        for sub_slug in JAKARTA_SUB_SLUGS:
+            extra_urls.append(_build_search_url(keyword_clean, sub_slug))
+        for sub_slug in JAKARTA_SUB_SLUGS:
+            sub_base = _build_search_url(keyword_clean, sub_slug)
+            extra_urls.append(f"{sub_base}?sorting=asc-price")
+            extra_urls.append(f"{sub_base}?sorting=desc-price")
+    elif not active_loc_filter:
+        for city_slug in MAJOR_CITY_SLUGS:
+            extra_urls.append(_build_search_url(keyword_clean, city_slug))
+
+    return extra_urls
 
 
 def _resolve_location_via_ui(page: Page, location_query: str) -> Optional[str]:
@@ -178,10 +357,14 @@ def _resolve_location_via_ui(page: Page, location_query: str) -> Optional[str]:
 def _run_olx_scrape(
     keyword: str,
     location: str = "",
-    max_items: int = 20,
+    max_items: int = 50,
+    min_price: Optional[int] = None,
+    max_price: Optional[int] = None,
+    min_year: Optional[int] = None,
+    max_year: Optional[int] = None,
     progress_callback: Optional[Callable[[str], None]] = None,
 ) -> Dict:
-    """Jalankan scraping OLX secara sinkron di dalam thread Playwright."""
+    """Jalankan scraping OLX secara sinkron di dalam proses Playwright."""
     def log(msg: str) -> None:
         if progress_callback:
             progress_callback(msg)
@@ -191,14 +374,17 @@ def _run_olx_scrape(
     if not keyword_clean:
         return {
             "items": [],
+            "filtered_out": 0,
+            "location_applied": False,
             "status": "error",
-            "message": "Kata kunci kendaraan wajib diisi.",
+            "message": "Kata kunci produk wajib diisi.",
             "warnings": [],
         }
 
     max_items = max(1, int(max_items))
     loc_key = location_clean.lower()
-    loc_slug = CITY_SLUG_MAP.get(loc_key) if loc_key else None
+    is_nationwide = loc_key in NATIONWIDE_ALIASES
+    loc_slug = None if is_nationwide else CITY_SLUG_MAP.get(loc_key)
     target_url = _build_search_url(keyword_clean, loc_slug)
 
     warnings: List[str] = []
@@ -220,7 +406,8 @@ def _run_olx_scrape(
 
             # Jika user memasukkan lokasi custom yang belum ada di CITY_SLUG_MAP,
             # cari URL lokasinya lewat dropdown lokasi lalu muat ulang secara normal.
-            if location_clean and not loc_slug:
+            resolved_ok = False
+            if not is_nationwide and not loc_slug:
                 log(f"Mencari wilayah '{location_clean}' pada filter lokasi OLX...")
                 resolved_url = _resolve_location_via_ui(page, location_clean)
                 if resolved_url and resolved_url != target_url:
@@ -228,6 +415,7 @@ def _run_olx_scrape(
                     log(f"Memuat halaman wilayah: {resolved_url}")
                     resp = page.goto(resolved_url, wait_until="domcontentloaded", timeout=35000)
                     _polite_delay(2.5, 4.0)
+                    resolved_ok = True
                 else:
                     warnings.append(
                         f"Lokasi '{location_clean}' tidak ditemukan di daftar wilayah OLX; menampilkan hasil seluruh Indonesia."
@@ -241,6 +429,8 @@ def _run_olx_scrape(
             if (status_code and status_code >= 400) or _is_blocked_page(page_title, plain_text):
                 return {
                     "items": [],
+                    "filtered_out": 0,
+                    "location_applied": False,
                     "status": "blocked",
                     "message": (
                         "Akses ke halaman OLX dibatasi oleh sistem keamanan situs "
@@ -249,29 +439,49 @@ def _run_olx_scrape(
                     "warnings": warnings,
                 }
 
-            # Tangani pagination tombol "muat lainnya" jika user meminta lebih banyak data
+            active_loc_filter = "" if is_nationwide else (location_clean if (loc_slug or resolved_ok) else "")
+            resolved_base_url = page.url
+
+            seen_keys = set()
+            collected_items: List[Dict] = []
+            total_filtered_out = 0
+
+            # Ambil batch awal dari halaman utama
+            initial_items, initial_filtered = _parse_listings_with_stats(
+                html,
+                limit=max_items,
+                location_filter=active_loc_filter,
+                min_price=min_price,
+                max_price=max_price,
+                min_year=min_year,
+                max_year=max_year,
+                seen_keys=seen_keys,
+            )
+            collected_items.extend(initial_items)
+            total_filtered_out += initial_filtered
+
+            # 1) Coba scroll & klik tombol "muat lainnya" terlebih dahulu sampai target tercapai atau habis
             pagination_blocked = False
             attempts = 0
-            max_attempts = max(0, (max_items - 1) // 20)
+            max_load_more_attempts = max(1, (max_items // 15) + 2)
 
-            while attempts < max_attempts:
+            while len(collected_items) < max_items and attempts < max_load_more_attempts:
                 current_count = page.locator('li[data-aut-id^="itemBox"]').count()
-                if current_count >= max_items:
-                    break
-
                 load_more_btn = page.locator('[data-aut-id="btnLoadMore"]')
                 if load_more_btn.count() == 0:
                     break
 
                 attempts += 1
-                log(f"Mencoba memuat halaman berikutnya (percobaan {attempts})...")
+                log(
+                    f"Memuat data tambahan (halaman {attempts + 1}, terkumpul {len(collected_items)}/{max_items})..."
+                )
                 try:
                     load_more_btn.first.scroll_into_view_if_needed()
-                    _polite_delay(2.0, 4.5)
+                    _polite_delay(2.0, 4.0)
                     load_more_btn.first.click()
 
                     increased = False
-                    for _ in range(12):
+                    for _ in range(8):
                         page.wait_for_timeout(500)
                         new_count = page.locator('li[data-aut-id^="itemBox"]').count()
                         if new_count > current_count:
@@ -281,36 +491,102 @@ def _run_olx_scrape(
                     if not increased:
                         pagination_blocked = True
                         break
+
+                    remaining = max_items - len(collected_items)
+                    more_items, more_filtered = _parse_listings_with_stats(
+                        page.content(),
+                        limit=remaining,
+                        location_filter=active_loc_filter,
+                        min_price=min_price,
+                        max_price=max_price,
+                        min_year=min_year,
+                        max_year=max_year,
+                        seen_keys=seen_keys,
+                    )
+                    collected_items.extend(more_items)
+                    total_filtered_out += more_filtered
                 except PlaywrightTimeoutError:
                     pagination_blocked = True
                     break
 
-            if pagination_blocked:
+            # 2) Jika tombol "muat lainnya" dibatasi /api/ (403) atau target belum tercapai,
+            # kunjungi halaman publik variasi pengurutan & sub-wilayah yang diizinkan robots.txt.
+            if len(collected_items) < max_items:
+                extra_urls = _build_extra_public_urls(
+                    base_search_url=resolved_base_url,
+                    keyword_clean=keyword_clean,
+                    loc_key=loc_key,
+                    active_loc_filter=active_loc_filter,
+                )
+                for idx, extra_url in enumerate(extra_urls, start=1):
+                    if len(collected_items) >= max_items:
+                        break
+
+                    log(
+                        f"Mengambil variasi halaman publik {idx}/{len(extra_urls)} "
+                        f"(terkumpul {len(collected_items)}/{max_items})..."
+                    )
+                    _polite_delay(2.0, 3.5)
+                    try:
+                        extra_resp = page.goto(extra_url, wait_until="domcontentloaded", timeout=30000)
+                        page.wait_for_timeout(800)
+                        extra_status = extra_resp.status if extra_resp else None
+                        extra_html = page.content()
+                        extra_title = page.title()
+                        extra_text = BeautifulSoup(extra_html, "html.parser").get_text(" ", strip=True)
+                        if (extra_status and extra_status >= 400) or _is_blocked_page(extra_title, extra_text):
+                            continue
+
+                        remaining = max_items - len(collected_items)
+                        new_items, new_filtered = _parse_listings_with_stats(
+                            extra_html,
+                            limit=remaining,
+                            location_filter=active_loc_filter,
+                            min_price=min_price,
+                            max_price=max_price,
+                            min_year=min_year,
+                            max_year=max_year,
+                            seen_keys=seen_keys,
+                        )
+                        collected_items.extend(new_items)
+                        total_filtered_out += new_filtered
+                    except PlaywrightTimeoutError:
+                        continue
+
+            # Pengaman akhir agar jumlah item tidak pernah melebihi max_items
+            parsed_items = collected_items[:max_items]
+
+            if pagination_blocked and len(parsed_items) < max_items:
                 warnings.append(
-                    "Pagination tambahan ('muat lainnya') menggunakan endpoint /api/ OLX yang dibatasi "
-                    "(HTTP 403 / robots.txt), sehingga data yang diambil berasal dari halaman utama hasil pencarian."
+                    f"Tombol 'muat lainnya' OLX memanggil endpoint /api/ yang dibatasi (HTTP 403 / robots.txt), "
+                    f"sehingga scraper melengkapinya lewat halaman pengurutan & wilayah publik yang diizinkan. "
+                    f"Berhasil mengumpulkan {len(parsed_items)} data unik sesuai filter."
                 )
 
-            final_html = page.content()
-            parsed_items = _parse_listings(final_html)
-
-            if len(parsed_items) > max_items:
-                parsed_items = parsed_items[:max_items]
+            if any(v is not None for v in (min_price, max_price, min_year, max_year)):
+                warnings.append(
+                    "Filter harga dan tahun diterapkan setelah data diambil (karena parameter filter_* pada URL OLX "
+                    "dilarang oleh robots.txt)."
+                )
 
             if not parsed_items:
                 return {
                     "items": [],
+                    "filtered_out": total_filtered_out,
+                    "location_applied": bool(active_loc_filter),
                     "status": "empty",
                     "message": (
-                        f"Tidak ditemukan iklan untuk kata kunci '{keyword_clean}'"
-                        + (f" di '{location_clean}'." if location_clean else ".")
+                        f"Tidak ditemukan iklan yang sesuai untuk '{keyword_clean}'"
+                        + (f" di '{location_clean}'." if active_loc_filter else ".")
                     ),
                     "warnings": warnings,
                 }
 
-            log(f"Berhasil membaca {len(parsed_items)} iklan dari halaman OLX.")
+            log(f"Berhasil membaca {len(parsed_items)} iklan valid & unik dari halaman OLX.")
             return {
                 "items": parsed_items,
+                "filtered_out": total_filtered_out,
+                "location_applied": bool(active_loc_filter),
                 "status": "ok",
                 "message": f"Berhasil mengambil {len(parsed_items)} iklan dari OLX.",
                 "warnings": warnings,
@@ -341,22 +617,35 @@ def _run_olx_scrape(
 def scrape_olx(
     keyword: str,
     location: str = "",
-    max_items: int = 20,
+    max_items: int = 50,
+    min_price: Optional[int] = None,
+    max_price: Optional[int] = None,
+    min_year: Optional[int] = None,
+    max_year: Optional[int] = None,
     progress_callback: Optional[Callable[[str], None]] = None,
 ) -> Dict:
     """
     Jalankan scraping OLX pada proses Python terpisah agar aman dari konflik event loop
     Tornado/Streamlit di Windows dan agar progress_callback berjalan di thread utama UI.
     """
+    safe_max_items = max(1, int(max_items))
     payload = json.dumps(
         {
             "keyword": keyword,
             "location": location,
-            "max_items": int(max_items),
+            "max_items": safe_max_items,
+            "min_price": min_price,
+            "max_price": max_price,
+            "min_year": min_year,
+            "max_year": max_year,
         }
     )
 
     try:
+        worker_env = os.environ.copy()
+        worker_env["PYTHONIOENCODING"] = "utf-8"
+        worker_env["PYTHONUTF8"] = "1"
+
         proc = subprocess.Popen(
             [sys.executable, os.path.abspath(__file__), "--worker"],
             stdin=subprocess.PIPE,
@@ -365,6 +654,7 @@ def scrape_olx(
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=worker_env,
         )
         assert proc.stdin is not None and proc.stdout is not None
         proc.stdin.write(payload)
@@ -383,6 +673,8 @@ def scrape_olx(
         proc.wait(timeout=15)
 
         if result_data is not None:
+            if isinstance(result_data.get("items"), list):
+                result_data["items"] = result_data["items"][:safe_max_items]
             return result_data
 
         return {
@@ -404,10 +696,17 @@ if __name__ == "__main__":
     if "--worker" in sys.argv:
         raw_input_data = sys.stdin.read()
         params = json.loads(raw_input_data) if raw_input_data.strip() else {}
+        worker_max_items = max(1, int(params.get("max_items", 50)))
         res = _run_olx_scrape(
             keyword=params.get("keyword", ""),
             location=params.get("location", ""),
-            max_items=int(params.get("max_items", 20)),
+            max_items=worker_max_items,
+            min_price=params.get("min_price"),
+            max_price=params.get("max_price"),
+            min_year=params.get("min_year"),
+            max_year=params.get("max_year"),
             progress_callback=lambda msg: print(f"PROGRESS:{msg}", flush=True),
         )
-        print("RESULT_JSON:" + json.dumps(res, ensure_ascii=False), flush=True)
+        if isinstance(res.get("items"), list):
+            res["items"] = res["items"][:worker_max_items]
+        print("RESULT_JSON:" + json.dumps(res, ensure_ascii=True), flush=True)

@@ -24,7 +24,8 @@ Tugas Scraping/
 │   └── sample_vehicles.xlsx# Contoh hasil scraping (Excel)
 ├── app.py                  # Halaman utama dashboard Streamlit
 ├── scraper.py              # Modul scraping OLX Indonesia (Playwright + BeautifulSoup)
-├── processor.py            # Modul pembersihan data & deteksi duplikasi (Pandas)
+├── fb_scraper.py           # Kerangka modul terpisah Facebook Marketplace (opsional)
+├── processor.py            # Modul pembersihan data, filter harga/tahun & deduplikasi (Pandas)
 ├── database.py             # Modul koneksi SQLite dan export CSV/Excel
 ├── requirements.txt        # Daftar library Python yang dibutuhkan
 └── README.md               # Dokumentasi project & panduan demonstrasi
@@ -62,33 +63,6 @@ Tugas Scraping/
 ## Catatan Kepatuhan & Batasan Scraping
 
 - **Menghormati `robots.txt` dan proteksi situs:** Scraper hanya mengakses halaman pencarian publik OLX dan memberi jeda acak **2–5 detik** antar permintaan, tanpa melakukan bypass CAPTCHA atau pembatasan server.
-- **Pagination OLX:** Halaman utama pencarian OLX memuat 20 iklan secara *server-side rendering* (SSR). Tombol *"muat lainnya"* di OLX memanggil endpoint `/api/` yang dibatasi pada akses otomatis (HTTP 403 dan tercantum pada `Disallow: /api/` di `robots.txt`), sehingga scraper akan memberi informasi secara transparan bila pagination tambahan tidak diizinkan server.
-- **Penyimpanan kumulatif:** Karena `url` bersifat `UNIQUE` di SQLite, Anda dapat menjalankan pencarian dengan beberapa kata kunci/kota berbeda dan seluruh data unik akan terakumulasi tanpa duplikat.
-- **Facebook Marketplace (Fase 3):** Tidak diaktifkan karena Facebook Marketplace mewajibkan login dan membatasi akses scraping otomatis sesuai ketentuan platform.
-
-## Panduan Demonstrasi Aplikasi (5–10 Menit)
-
-Gunakan alur berikut saat melakukan presentasi atau demo:
-
-1. **Pembukaan & Tujuan (1 menit)**
-   - Jelaskan masalah: mengumpulkan data iklan kendaraan (harga, tahun, lokasi, link, foto) secara manual memakan waktu.
-   - Tunjukkan struktur project yang terpisah rapi (`app.py`, `scraper.py`, `processor.py`, `database.py`).
-
-2. **Tampilan Dashboard & Fitur Form (1–2 menit)**
-   - Jalankan `streamlit run app.py`.
-   - Tunjukkan desain satu halaman yang minimalis (aksen hijau, tanpa sidebar/menu berlebihan).
-   - Tunjukkan komponen: Header, Form Pencarian (Sumber `OLX`, Kata Kunci, Lokasi, Jumlah Maksimal Data), Ringkasan Data, Tabel Hasil, dan Tombol Export.
-
-3. **Demo Live Scraping & Error Handling (2–3 menit)**
-   - Masukkan kata kunci misalnya `Honda Vario` dan lokasi `Surabaya`, lalu klik **Mulai Scraping**.
-   - Jelaskan bahwa Playwright membuka halaman publik OLX dengan jeda 2–5 detik dan BeautifulSoup mengambil 8 field wajib (`source`, `title`, `price`, `year`, `location`, `posted_at`, `url`, `image_url`).
-   - Tunjukkan 3 metrik **Ringkasan Data**: Total iklan ditemukan, data baru tersimpan, dan duplikat/gagal.
-
-4. **Demo Pembersihan Data & Anti-Duplikasi SQLite (1–2 menit)**
-   - Tunjukkan kolom **Price** di tabel sudah menjadi angka bersih tanpa `Rp` dan titik, dan **Year** terekstrak otomatis.
-   - Tunjukkan thumbnail foto kendaraan tampil di kolom **Image_url**.
-   - Klik **Mulai Scraping** lagi dengan kata kunci yang sama untuk membuktikan data lama tetap aman di SQLite dan iklan yang sama otomatis terdeteksi sebagai duplikat (`Total Data Berhasil Disimpan = 0`, masuk hitungan duplikat).
-
-5. **Demo Export CSV & Excel + Penutup (1 menit)**
-   - Klik **Download CSV** dan **Download Excel** untuk mengunduh data bersih.
-   - Tutup dengan menjelaskan kepatuhan terhadap `robots.txt` OLX dan alasan fitur bonus Facebook Marketplace tidak dijalankan secara otomatis.
+- **Pengambilan 50–100 Data OLX:** Scraper mencoba tombol *"muat lainnya"* terlebih dahulu; jika endpoint `/api/` dibatasi (HTTP 403 / `Disallow: /api/` di `robots.txt`), scraper otomatis melanjutkan melalui variasi halaman pengurutan & sub-wilayah publik yang diizinkan `robots.txt` disertai deduplikasi URL/ID iklan.
+- **Penyimpanan kumulatif & tampilan sesi aktif:** Tabel utama default menampilkan hasil pencarian terbaru (termasuk target export CSV/Excel), sementara seluruh akumulasi data unik di SQLite tetap tersimpan pada tab **Riwayat Semua Data**.
+- **Facebook Marketplace (Kerangka Terpisah di `fb_scraper.py`):** Disediakan sebagai modul terpisah berbasis Playwright *persistent browser profile* (`data/fb_browser_profile`). Jika belum ada sesi login aktif atau muncul checkpoint keamanan, proses berhenti otomatis tanpa melakukan bypass.

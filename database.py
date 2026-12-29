@@ -108,6 +108,29 @@ def save_vehicles(
     return saved_count, duplicate_or_failed
 
 
+def _normalize_dataframe_types(df: pd.DataFrame) -> pd.DataFrame:
+    """Pastikan kolom standar lengkap dan tipe numerik Nullable rapi."""
+    if df is None or df.empty:
+        return pd.DataFrame(columns=DISPLAY_COLUMNS)
+
+    clean_df = df.copy()
+    for col in DISPLAY_COLUMNS:
+        if col not in clean_df.columns:
+            clean_df[col] = None
+
+    clean_df = clean_df[DISPLAY_COLUMNS].reset_index(drop=True)
+    clean_df["price"] = pd.to_numeric(clean_df["price"], errors="coerce").astype("Int64")
+    clean_df["year"] = pd.to_numeric(clean_df["year"], errors="coerce").astype("Int64")
+    return clean_df
+
+
+def records_to_dataframe(records: List[Dict]) -> pd.DataFrame:
+    """Konversi list dict hasil scraping menjadi DataFrame bertipe standar."""
+    if not records:
+        return pd.DataFrame(columns=DISPLAY_COLUMNS)
+    return _normalize_dataframe_types(pd.DataFrame(records))
+
+
 def load_vehicles(db_path: str = DEFAULT_DB_PATH) -> pd.DataFrame:
     """Ambil seluruh data kendaraan dari SQLite dalam bentuk DataFrame."""
     init_db(db_path)
@@ -121,13 +144,12 @@ def load_vehicles(db_path: str = DEFAULT_DB_PATH) -> pd.DataFrame:
             conn,
         )
 
-    if df.empty:
-        return pd.DataFrame(columns=DISPLAY_COLUMNS)
+    return _normalize_dataframe_types(df)
 
-    # Pastikan tipe numerik Nullable agar tidak berubah jadi float (mis. 2020.0)
-    df["price"] = pd.to_numeric(df["price"], errors="coerce").astype("Int64")
-    df["year"] = pd.to_numeric(df["year"], errors="coerce").astype("Int64")
-    return df
+
+def prepare_display_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """Siapkan DataFrame dengan kolom tampilan/export standar dan nomor urut."""
+    return _prepare_export_dataframe(df)
 
 
 def dataframe_to_csv_bytes(df: pd.DataFrame) -> bytes:
@@ -150,12 +172,7 @@ def _prepare_export_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     if df is None or df.empty:
         return pd.DataFrame(columns=["No.", "Source", "Title", "Price", "Year", "Location", "Posted_at", "URL", "Image_url"])
 
-    clean_df = df.copy()
-    for col in DISPLAY_COLUMNS:
-        if col not in clean_df.columns:
-            clean_df[col] = None
-
-    clean_df = clean_df[DISPLAY_COLUMNS].reset_index(drop=True)
+    clean_df = _normalize_dataframe_types(df)
     clean_df.insert(0, "No.", range(1, len(clean_df) + 1))
     clean_df.columns = [
         "No.",
