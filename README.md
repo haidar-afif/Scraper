@@ -35,7 +35,7 @@ Tugas Scraping/
 
 1. **Buka PowerShell dan masuk ke folder project:**
    ```powershell
-   cd "c:\Apip Magang\Tugas Scraping"
+   cd "c:\Tugas Scraping"
    ```
 
 2. **Buat dan aktifkan virtual environment (jika belum ada):**
